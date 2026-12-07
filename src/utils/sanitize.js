@@ -3,15 +3,13 @@
 /*
  * Text accepted by a speech engine is deliberately much smaller than text
  * accepted by Discord.  This module is dependency-free and all transformations
- * are deterministic: markup is removed first, then individual noise tokens and
- * finally generated/repeated sequences.  Returning an empty string means that
+ * are deterministic: markup cleanup and noise detection run before truncation.
+ * Returning an empty string means that
  * the message must not be queued for TTS.
  */
 
-const WORD_RE = /[\p{L}\p{M}\p{N}]+(?:[-'][\p{L}\p{M}\p{N}]+)*/gu;
-const SANITIZER_VERSION = "2026-08-07.4";
-const CYR_VOWELS = "аеёиоуыэюя";
-const LAT_VOWELS = "aeiouy";
+const { removeRepeatedNoise, isKeyboardNoise } = require("./ttsNoise");
+const SANITIZER_VERSION = "2026-12-07.1";
 
 function stripDiscordAndMarkdown(value) {
   let text = value.normalize("NFC").replace(/\r\n?/g, "\n");
@@ -57,10 +55,6 @@ function lettersOnly(word) {
   return word.toLocaleLowerCase("ru-RU").replace(/[^\p{L}\p{M}]/gu, "");
 }
 
-function collapseRuns(word) {
-  return word.replace(/(\p{L})\1{2,}/giu, "$1$1");
-}
-
 function repeatingUnit(word) {
   const value = lettersOnly(word);
   if (value.length < 6) return null;
@@ -77,94 +71,6 @@ function repeatingUnit(word) {
     }
   }
   return null;
-}
-
-function tokenLooksNoisy(word) {
-  const value = lettersOnly(word);
-  if (!value) return false;
-  if (/^([\p{L}\p{N}]{2,8})(?:-\1){2,}/iu.test(word)) return true;
-  if (repeatingUnit(value)) return true;
-  const hyphenParts = word.split(/[-—–]/).filter(Boolean);
-  if (hyphenParts.length >= 4 && hyphenParts.filter((part) => lettersOnly(part).length <= 2).length / hyphenParts.length >= 0.6) return true;
-  const digits = (word.match(/\p{N}/gu) || []).length;
-  if (word.length >= 6 && value.length > 0 && digits / word.length >= 0.6) return true;
-
-  const chars = [...value];
-  const maxFrequency = Math.max(...[...new Set(chars)].map((ch) => chars.filter((x) => x === ch).length));
-  if (value.length >= 8 && maxFrequency / value.length >= 0.48) return true;
-
-  if (/^[а-яё]+$/iu.test(value)) {
-    if (new RegExp(`[^${CYR_VOWELS}]{6,}`, "iu").test(value)) return true;
-    if (new RegExp(`[${CYR_VOWELS}]{6,}`, "iu").test(value)) return true;
-  }
-  if (/^[a-z]+$/iu.test(value)) {
-    if (new RegExp(`[^${LAT_VOWELS}]{5,}`, "iu").test(value)) return true;
-  }
-  return false;
-}
-
-function baseForm(word) {
-  return lettersOnly(collapseRuns(word)).replace(/(.)\1+/gu, "$1");
-}
-
-function removeSequenceSpam(words) {
-  if (words.length < 4) return words;
-  const bases = words.map(baseForm);
-  const dropped = new Set();
-
-  for (let start = 0; start < words.length;) {
-    let end = start + 1;
-    while (end < words.length) {
-      const a = bases[start];
-      const b = bases[end];
-      if (!a || !b) break;
-      let prefix = 0;
-      while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
-      const similar = a === b || (prefix >= 3 && prefix >= Math.min(a.length, b.length) * 0.6);
-      if (!similar) break;
-      end++;
-    }
-    if (end - start >= 4) for (let i = start; i < end; i++) dropped.add(i);
-    start = end;
-  }
-
-  // A generated family may be interspersed instead of contiguous.
-  const frequency = new Map();
-  bases.forEach((base, i) => {
-    if (base.length < 2) return;
-    const key = base.slice(0, Math.min(5, base.length));
-    const list = frequency.get(key) || [];
-    list.push(i);
-    frequency.set(key, list);
-  });
-  for (const indexes of frequency.values()) {
-    if (indexes.length >= 4 && indexes.length / words.length >= 0.30) indexes.forEach((i) => dropped.add(i));
-  }
-  return words.filter((_, i) => !dropped.has(i));
-}
-
-function isGibberishCollection(words) {
-  const values = words.map(lettersOnly).filter(Boolean);
-  if (values.length < 4) return false;
-  let suspicious = 0;
-  let latin = 0;
-  for (const value of values) {
-    if (/^[a-z]+$/i.test(value)) {
-      latin++;
-      const vowelCount = [...value].filter((c) => LAT_VOWELS.includes(c.toLowerCase())).length;
-      if (/[^aeiouy]{3,}/i.test(value) || vowelCount / Math.max(1, value.length) < 0.18) suspicious++;
-    } else if (tokenLooksNoisy(value)) suspicious++;
-  }
-  const allLetters = values.join("");
-  const frequency = new Map();
-  for (const char of allLetters) frequency.set(char, (frequency.get(char) || 0) + 1);
-  const dominant = allLetters.length ? Math.max(...frequency.values()) / allLetters.length : 0;
-  const shortWords = values.filter((value) => value.length <= 3).length / values.length;
-  const averageLength = allLetters.length / values.length;
-  return (values.length >= 8 && suspicious / values.length >= 0.58) ||
-    (values.length >= 8 && latin / values.length >= 0.8 && suspicious / values.length >= 0.42) ||
-    (dominant >= 0.32 && shortWords >= 0.45) ||
-    (dominant >= 0.45 && averageLength <= 4.5);
 }
 
 function isPeriodicNoise(text) {
@@ -199,7 +105,7 @@ function isDenseGeneratedNoise(text) {
 
 function truncateNaturally(text, maxLength) {
   if (text.length <= maxLength) return text;
-  const cut = text.slice(0, Math.max(1, maxLength - 1));
+  const cut = text.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/, "");
   const boundary = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("."), cut.lastIndexOf(","));
   return `${(boundary >= maxLength * 0.65 ? cut.slice(0, boundary) : cut).trim()}…`;
 }
@@ -231,34 +137,7 @@ function sanitizeTextWithDiagnostics(input, maxLength = 200) {
     return sanitizerDiagnostics("punctuation-heavy-noise", "", { inputLength, cleanLength: text.length, limit });
   }
 
-  const rawWords = text.match(WORD_RE) || [];
-  const rejected = new Set(rawWords.filter(tokenLooksNoisy));
-  let cleanWords = rawWords.filter((word) => !rejected.has(word));
-  cleanWords = removeSequenceSpam(cleanWords);
-  if (isGibberishCollection(cleanWords)) {
-    return sanitizerDiagnostics("gibberish-word-collection", "", {
-      inputLength,
-      cleanLength: text.length,
-      rawWords: rawWords.length,
-      keptWords: cleanWords.length,
-      rejectedWords: rejected.size,
-      limit,
-    });
-  }
-  const allowed = new Map();
-  for (const word of cleanWords) allowed.set(word, (allowed.get(word) || 0) + 1);
-
-  text = text.replace(WORD_RE, (word) => {
-    const count = allowed.get(word) || 0;
-    if (!count) return " ";
-    allowed.set(word, count - 1);
-    return collapseRuns(word);
-  });
-
-  // Four or more identical spoken words are spam; two/three can be natural.
-  text = text
-    .replace(/ссылка удалена(?:[\s.,!?;]+ссылка удалена)+/giu, "ссылка удалена ")
-    .replace(/\b([\p{L}\p{M}\p{N}]{2,})(?:[\s.,!?;:]+\1){3,}\b/giu, " ")
+  text = removeRepeatedNoise(text)
     .replace(/\s+/g, " ")
     .replace(/\s+([.,!?;:])/g, "$1")
     .replace(/^[\s.,!?;:…—-]+|[\s,;:—-]+$/g, "")
@@ -266,14 +145,11 @@ function sanitizeTextWithDiagnostics(input, maxLength = 200) {
     .trim();
 
   if (!/[\p{L}\p{N}]/u.test(text)) {
-    return sanitizerDiagnostics("no-letters-or-digits-after-word-filter", "", {
-      inputLength,
-      rawWords: rawWords.length,
-      rejectedWords: rejected.size,
-      limit,
-    });
+    return sanitizerDiagnostics("repeated-noise", "", { inputLength, limit });
   }
-  if (isGibberishCollection(text.match(WORD_RE) || [])) return sanitizerDiagnostics("gibberish-after-word-filter", "", { inputLength, cleanLength: text.length, limit });
+  if (isKeyboardNoise(text)) {
+    return sanitizerDiagnostics("keyboard-noise", "", { inputLength, cleanLength: text.length, limit });
+  }
   const output = truncateNaturally(text, limit);
   return sanitizerDiagnostics("ok", output, { inputLength, cleanLength: text.length, outputLength: output.length, limit });
 }

@@ -48,6 +48,19 @@ test("silences repeat and keyboard spam", () => {
   assert.equal(sanitizeText(".ghf;h.;fg.h;f.h;f.h;.f;s.;s.f;.sd;f.;sd.f.;sf.s;f.s;.f;.sf"), "");
 });
 
+test("keeps legitimate words, short repetitions and release identifiers", () => {
+  const text = "Да, да, да. Программный программист программирует программу. Сборка AB12345 и rhythm.";
+  assert.equal(sanitizeText(text), text);
+  assert.equal(sanitizeText("Там написано: черт, рентген, рентгенолог, рентгенология."), "Там написано: черт, рентген, рентгенолог, рентгенология.");
+});
+
+test("removes repeated fragments without discarding the surrounding sentence", () => {
+  const text = "Начинаем. ахахахахахахахахах. приветA01 приветB02 приветC03 приветD04. Продолжаем!";
+  const cleaned = sanitizeText(text);
+  assert.equal(cleaned, "Начинаем. Продолжаем!");
+  assert.equal(sanitizeText(cleaned), cleaned);
+});
+
 test("real examples classify normal text and spam", () => {
   const dir = path.join(__dirname, "..", "examples");
   const read = (name) => fs.readFileSync(path.join(dir, name), "utf8");
@@ -70,6 +83,7 @@ test("always observes the configured TTS limit", () => {
   const output = sanitizeText("Это вполне нормальное длинное предложение без спама и странных символов.", 35);
   assert.ok(output.length <= 35);
   assert.ok(output.endsWith("…"));
+  assert.equal(sanitizeText("Привет", 1), "…");
 });
 
 test("every command route imports the production sanitizer", () => {
