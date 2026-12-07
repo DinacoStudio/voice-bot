@@ -1,6 +1,6 @@
 const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
 const googleTTS = require('google-tts-api');
-const { Readable } = require('stream');
+const { Readable, addAbortSignal } = require('stream');
 const { spawn } = require('child_process');
 const { sanitizeTextWithDiagnostics } = require('../utils/sanitize');
 const { logSanitizerDrop } = require('../utils/sanitizerLog');
@@ -80,14 +80,53 @@ function readAudioStream(stream, timeoutMs = EDGE_TTS_TIMEOUT_MS) {
   });
 }
 
-function getGoogleAudioUrls(text, lang = 'ru', slow = false) {
-  const urls = googleTTS.getAllAudioUrls(text, {
+async function getGoogleAudio(text, lang, slow, signal) {
+  const segments = googleTTS.getAllAudioUrls(text, {
     lang,
     slow,
     host: 'https://translate.google.com',
     splitPunct: ',.?!',
   });
-  return urls.map((item) => item.url);
+  const sources = [];
+  for (const { url } of segments) {
+    const timeout = AbortSignal.timeout(15_000);
+    const response = await fetch(url, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel();
+      throw new Error(`Google TTS returned HTTP ${response.status}`);
+    }
+    sources.push(await readAudioStream(Readable.fromWeb(response.body)));
+  }
+  return sources.map((audio) => Readable.from(audio));
+}
+
+async function getEdgeAudio(text, voiceName, options, signal) {
+  const tts = guardEdgeTTSStreams(new MsEdgeTTS());
+  const timeout = AbortSignal.timeout(EDGE_TTS_TIMEOUT_MS);
+  const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let onAbort;
+  try {
+    stop.throwIfAborted();
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(stop.reason);
+      stop.addEventListener('abort', onAbort, { once: true });
+    });
+    await Promise.race([
+      tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3),
+      aborted,
+    ]);
+    stop.throwIfAborted();
+    const { audioStream } = tts.toStream(text, options);
+    if (!(audioStream instanceof Readable)) {
+      throw new TypeError('msedge-tts did not return a readable audio stream');
+    }
+    return await readAudioStream(addAbortSignal(stop, audioStream));
+  } finally {
+    if (onAbort) stop.removeEventListener('abort', onAbort);
+    tts.close();
+  }
 }
 
 async function getRHVoiceAudio(text, voiceName, options) {
@@ -105,7 +144,11 @@ async function getRHVoiceAudio(text, voiceName, options) {
   ];
 
   return new Promise((resolve, reject) => {
-    const child = spawn('RHVoice-test', args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('RHVoice-test', args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      signal: options.signal,
+      killSignal: 'SIGKILL',
+    });
     const stdout = [];
     const stderr = [];
     let outputBytes = 0;
@@ -167,6 +210,8 @@ async function getRHVoiceAudio(text, voiceName, options) {
  * @returns {Promise<Array<string|Readable>>} Array of stream objects or HTTP audio URLs
  */
 async function getTTSAudioSources(text, voiceName = config.defaultVoice, options = {}) {
+  const { signal } = options;
+  signal?.throwIfAborted();
   // Last line of defence: every route, including future ones, is sanitized at
   // the actual external TTS boundary rather than relying only on its caller.
   const rawText = text;
@@ -183,10 +228,11 @@ async function getTTSAudioSources(text, voiceName = config.defaultVoice, options
 
   if (isFishVoice(voiceName)) {
     try {
-      const body = await requestFishAudio(text, voiceName, rate, volume);
+      const body = await requestFishAudio(text, voiceName, rate, volume, signal);
       const audio = await readAudioStream(Readable.fromWeb(body));
       return [Readable.from(audio)];
     } catch (error) {
+      signal?.throwIfAborted();
       console.error(`[Fish Audio TTS Error for voice ${voiceName}]:`, error.message);
       voiceName = config.defaultVoice;
     }
@@ -196,43 +242,26 @@ async function getTTSAudioSources(text, voiceName = config.defaultVoice, options
     try {
       return [await getRHVoiceAudio(text, voiceName, options)];
     } catch (error) {
+      signal?.throwIfAborted();
       console.error(`[RHVoice TTS Error for voice ${voiceName}]:`, error.message);
       console.log('[TTS Fallback]: Switching to Microsoft Edge TTS...');
       voiceName = config.defaultVoice;
     }
   }
 
-  // Fallback to Google TTS if requested
-  if (voiceName && voiceName.startsWith('google')) {
-    try {
-      const lang = voiceName.split('-')[1] || 'ru';
-      return getGoogleAudioUrls(text, lang, rate < 0.9);
-    } catch (err) {
-      console.error('[Google TTS Error]:', err);
-      const singleUrl = googleTTS.getAudioUrl(text, { lang: 'ru', slow: false });
-      return [singleUrl];
-    }
+  if (voiceName.startsWith('google')) {
+    const lang = voiceName.split('-')[1] || 'ru';
+    return getGoogleAudio(text, lang, rate < 0.9, signal);
   }
 
-  // Microsoft Edge Neural TTS (Free, high-definition neural voice)
   try {
-    const tts = guardEdgeTTSStreams(new MsEdgeTTS());
-    await tts.setMetadata(voiceName, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(text, { rate, pitch, volume });
-
-    if (!(audioStream instanceof Readable)) {
-      throw new TypeError('msedge-tts did not return a readable audio stream');
-    }
-
-    // toStream() returns before WebSocket callbacks run. Buffering here makes
-    // those later stream failures awaitable, so this catch can use the fallback.
-    const audio = await readAudioStream(audioStream);
+    const audio = await getEdgeAudio(text, voiceName, { rate, pitch, volume }, signal);
     return [Readable.from(audio)];
   } catch (error) {
+    signal?.throwIfAborted();
     console.error(`[MsEdgeTTS Error for voice ${voiceName}]:`, error.message);
     console.log('[TTS Fallback]: Switching to Google TTS...');
-    // Fallback to Google TTS
-    return getGoogleAudioUrls(text, 'ru', false);
+    return getGoogleAudio(text, 'ru', false, signal);
   }
 }
 

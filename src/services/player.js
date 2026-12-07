@@ -16,6 +16,7 @@ const { logSanitizerDrop } = require('../utils/sanitizerLog');
 const config = require('../../config.json');
 
 const MAX_QUEUE_SIZE = 50;
+const SYNTHESIS_LOOKAHEAD = 3;
 const PLAYBACK_TIMEOUT_MS = 120_000;
 
 class GuildPlayerManager {
@@ -32,9 +33,8 @@ class GuildPlayerManager {
         player: player,
         queue: [],
         isPlaying: false,
-        isProcessing: false,
+        synthesizing: 0,
         playbackTimer: null,
-        generation: 0,
         voice: config.defaultVoice,
         currentChannelId: null,
       });
@@ -44,16 +44,11 @@ class GuildPlayerManager {
       state.player.on(AudioPlayerStatus.Idle, () => {
         this.clearPlaybackTimer(state);
         state.isPlaying = false;
-        state.isProcessing = false;
-        this.processQueue(guildId);
+        this.processQueue(guildId, state);
       });
 
       state.player.on('error', (error) => {
         console.error(`[AudioPlayer Error in guild ${guildId}]:`, error.message);
-        this.clearPlaybackTimer(state);
-        state.isPlaying = false;
-        state.isProcessing = false;
-        this.processQueue(guildId);
       });
     }
     return this.guilds.get(guildId);
@@ -64,6 +59,20 @@ class GuildPlayerManager {
       clearTimeout(state.playbackTimer);
       state.playbackTimer = null;
     }
+  }
+
+  discardItem(item) {
+    item.controller?.abort();
+    for (const source of item.sources || []) {
+      if (source instanceof Readable) source.destroy();
+    }
+  }
+
+  resetQueue(state) {
+    for (const item of state.queue.splice(0)) this.discardItem(item);
+    this.clearPlaybackTimer(state);
+    state.isPlaying = false;
+    state.player.stop(true);
   }
 
   async joinChannel(voiceChannel) {
@@ -85,11 +94,7 @@ class GuildPlayerManager {
 
     // Destroy existing connection if moving to a new channel
     if (state.connection) {
-      state.generation += 1;
-      state.queue = [];
-      state.isPlaying = false;
-      this.clearPlaybackTimer(state);
-      state.player.stop(true);
+      this.resetQueue(state);
       try {
         state.connection.destroy();
       } catch (error) {
@@ -108,6 +113,13 @@ class GuildPlayerManager {
     state.connection = connection;
     state.currentChannelId = voiceChannel.id;
     connection.subscribe(state.player);
+    connection.on(VoiceConnectionStatus.Ready, () => this.processQueue(guildId, state));
+    connection.once(VoiceConnectionStatus.Destroyed, () => {
+      if (state.connection !== connection) return;
+      state.connection = null;
+      state.currentChannelId = null;
+      this.resetQueue(state);
+    });
 
     connection.on('error', (error) => {
       console.error(`[Voice Connection Error in guild ${guildId}]:`, error);
@@ -122,8 +134,6 @@ class GuildPlayerManager {
       } catch (error) {
         if (state.connection === connection) {
           try { connection.destroy(); } catch (e) {}
-          state.connection = null;
-          state.currentChannelId = null;
         }
       }
     });
@@ -134,8 +144,6 @@ class GuildPlayerManager {
       return connection;
     } catch (error) {
       try { connection.destroy(); } catch (e) {}
-      state.connection = null;
-      state.currentChannelId = null;
       throw new Error(
         `Не удалось подключиться к голосовому каналу (status: ${connection.state.status}).`
       );
@@ -146,12 +154,7 @@ class GuildPlayerManager {
     const state = this.guilds.get(guildId);
 
     if (state) {
-      state.generation += 1;
-      state.queue = [];
-      state.isPlaying = false;
-      state.isProcessing = false;
-      this.clearPlaybackTimer(state);
-      state.player.stop(true);
+      this.resetQueue(state);
     }
 
     // Use both our state and discord.js' connection registry. This also
@@ -184,8 +187,8 @@ class GuildPlayerManager {
   }
 
   async enqueue(guildId, text, authorName = null, userOptions = {}) {
-    const state = this.getGuildState(guildId);
-    if (!state.connection) return false;
+    const state = this.guilds.get(guildId);
+    if (!state?.connection) return false;
 
     // Filter the body before adding the author. A valid author name must not
     // make an empty or spam-only message meaningful at the TTS boundary.
@@ -204,97 +207,84 @@ class GuildPlayerManager {
     }
 
     state.queue.push({
-      type: 'text',
       text: fullText,
       voice: userOptions.voice || state.voice,
       options: { ...userOptions },
+      controller: null,
+      sources: null,
     });
-    this.processQueue(guildId);
+    this.processQueue(guildId, state);
     return true;
   }
 
-  async processQueue(guildId) {
-    const state = this.guilds.get(guildId);
-    if (!state || state.isProcessing || state.isPlaying) return;
-
-    if (state.queue.length === 0) {
-      state.isPlaying = false;
-      return;
-    }
-
-    const connection = state.connection;
-    if (!connection || connection.state.status === VoiceConnectionStatus.Destroyed) {
-      state.queue = [];
-      return;
-    }
-
-    state.isProcessing = true;
-    const generation = state.generation;
-    const item = state.queue.shift();
-
+  async synthesize(guildId, state, item) {
+    const controller = new AbortController();
+    item.controller = controller;
+    state.synthesizing++;
     try {
-      await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
-
-      let source;
-      if (item.type === 'text') {
-        const sources = await getTTSAudioSources(item.text, item.voice, item.options);
-        if (!sources.length) throw new Error('TTS returned no audio sources');
-        source = sources.shift();
-
-        if (generation !== state.generation || state.connection !== connection) {
-          state.isProcessing = false;
-          this.processQueue(guildId);
-          return;
-        }
-        state.queue.unshift(...sources.map((audioSource) => ({ type: 'audio', source: audioSource })));
-      } else {
-        source = item.source;
-      }
-
-      // /leave or a reconnect may have invalidated this async synthesis.
-      if (generation !== state.generation || state.connection !== connection) {
-        state.isProcessing = false;
-        this.processQueue(guildId);
-        return;
-      }
-
-      let resource;
-      if (typeof source === 'string') {
-        resource = createAudioResource(source, {
-          inputType: StreamType.Arbitrary,
-        });
-      } else if (source instanceof Readable) {
-        resource = createAudioResource(source, {
-          inputType: StreamType.Arbitrary,
-        });
-      } else {
-        throw new TypeError(
-          `Unsupported TTS audio source: ${Object.prototype.toString.call(source)}`
-        );
-      }
-
-      state.isPlaying = true;
-      state.player.play(resource);
-      state.playbackTimer = setTimeout(() => {
-        console.error(`[Playback Timeout in guild ${guildId}]: skipping stuck audio`);
-        state.player.stop(true);
-      }, PLAYBACK_TIMEOUT_MS);
+      item.sources = await getTTSAudioSources(item.text, item.voice, {
+        ...item.options,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) this.discardItem(item);
     } catch (error) {
-      console.error(`[Queue Processing Error in guild ${guildId}]:`, error);
-      state.isPlaying = false;
-      state.isProcessing = false;
-      this.processQueue(guildId);
+      item.sources = [];
+      if (!controller.signal.aborted) {
+        console.error(`[Queue Synthesis Error in guild ${guildId}]:`, error.message);
+      }
+    } finally {
+      state.synthesizing--;
+      this.processQueue(guildId, state);
+    }
+  }
+
+  processQueue(guildId, state) {
+    if (this.guilds.get(guildId) !== state || !state.connection) return;
+
+    if (!state.isPlaying && state.connection.state.status === VoiceConnectionStatus.Ready) {
+      while (state.queue[0]?.sources) {
+        const item = state.queue[0];
+        if (!item.sources.length) {
+          state.queue.shift();
+          continue;
+        }
+
+        const source = item.sources.shift();
+        try {
+          const resource = createAudioResource(source, { inputType: StreamType.Arbitrary });
+          state.isPlaying = true;
+          state.player.play(resource);
+          state.playbackTimer = setTimeout(() => {
+            console.error(`[Playback Timeout in guild ${guildId}]: skipping stuck audio`);
+            this.skip(guildId);
+          }, PLAYBACK_TIMEOUT_MS);
+          break;
+        } catch (error) {
+          if (source instanceof Readable) source.destroy();
+          state.isPlaying = false;
+          console.error(`[Queue Playback Error in guild ${guildId}]:`, error.message);
+        }
+      }
+    }
+
+    // Bound both parallel requests and the number of buffered phrases ahead of playback.
+    const lookahead = SYNTHESIS_LOOKAHEAD + Number(state.isPlaying);
+    for (const item of state.queue.slice(0, lookahead)) {
+      if (state.synthesizing >= SYNTHESIS_LOOKAHEAD) break;
+      if (!item.controller) void this.synthesize(guildId, state, item);
     }
   }
 
   skip(guildId) {
     const state = this.guilds.get(guildId);
-    if (state && state.player) {
-      state.generation += 1;
-      this.clearPlaybackTimer(state);
-      const stopped = state.player.stop(true);
-      if (!stopped && !state.isProcessing) this.processQueue(guildId);
-    }
+    const item = state?.queue.shift();
+    if (!item) return;
+
+    this.discardItem(item);
+    this.clearPlaybackTimer(state);
+    state.isPlaying = false;
+    state.player.stop(true);
+    this.processQueue(guildId, state);
   }
 
   leaveAll() {

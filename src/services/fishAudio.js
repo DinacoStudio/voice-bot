@@ -9,10 +9,11 @@ function getFishAudioKey() {
   return process.env.FISH_API_KEY?.trim();
 }
 
-async function requestFishAudio(text, voice, rate, volume) {
+async function requestFishAudio(text, voice, rate, volume, signal) {
   const key = getFishAudioKey();
   if (!key) throw new Error('FISH_API_KEY is missing');
 
+  const timeout = AbortSignal.timeout(30_000);
   const response = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
     headers: {
@@ -29,7 +30,7 @@ async function requestFishAudio(text, voice, rate, volume) {
         volume: 20 * Math.log10(Math.min(100, Math.max(20, volume)) / 100),
       },
     }),
-    signal: AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     redirect: 'error',
   });
   if (!response.ok || !response.body) {
