@@ -328,17 +328,33 @@ function buildUserPanel(userId) {
 /**
  * Register Slash Commands globally via REST API.
  */
-async function registerSlashCommands(clientId, token) {
+async function registerSlashCommands(clientId, token, guildIds) {
   const rest = new REST({ version: "10" }).setToken(token);
+  const commandData = commands.map((command) => command.toJSON());
 
   try {
     console.log("🔄 Регистрация слеш-команд (/)...");
-    await rest.put(Routes.applicationCommands(clientId), {
-      body: commands.map((cmd) => cmd.toJSON()),
+    const registered = await rest.put(Routes.applicationCommands(clientId), {
+      body: commandData,
     });
-    console.log("✅ Слеш-команды (/) успешно зарегистрированы!");
+    console.log("✅ Глобальные команды Discord:", registered.map(({ name }) => `/${name}`).join(", "));
   } catch (error) {
     console.error("❌ Ошибка при регистрации слеш-команд:", error);
+  }
+
+  const fishVoiceCommand = commandData.find(({ name }) => name === "fishvoice");
+  const results = await Promise.allSettled(Array.from(guildIds, (guildId) =>
+    rest.post(Routes.applicationGuildCommands(clientId, guildId), { body: fishVoiceCommand }),
+  ));
+  const confirmed = results.filter(({ status, value }) =>
+    status === "fulfilled" && value.name === "fishvoice" &&
+    value.options?.some(({ name, required }) => name === "id" && required),
+  ).length;
+  console.log(`[Discord] /fishvoice с полем id зарегистрирована на серверах: ${confirmed}/${results.length}`);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      console.error("[Discord] Ошибка регистрации /fishvoice:", result.reason.message);
+    }
   }
 }
 

@@ -62,7 +62,7 @@ client.once(Events.ClientReady, async () => {
   // Register Slash Commands (/)
   const token = process.env.DISCORD_TOKEN;
   if (token) {
-    await registerSlashCommands(client.user.id, token);
+    await registerSlashCommands(client.user.id, token, client.guilds.cache.keys());
   }
 
   client.user.setActivity(`/help | Neural TTS Voice Bot`, { type: ActivityType.Listening });
