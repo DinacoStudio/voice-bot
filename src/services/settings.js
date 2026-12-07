@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 const config = require('../../config.json');
+const { isFishVoice } = require('./fishAudio');
 
 const dataDir = path.join(__dirname, '..', '..', 'data');
 fs.mkdirSync(dataDir, { recursive: true });
@@ -76,7 +77,7 @@ function getUser(userId) {
   const allowedVoices = new Set(Object.values(config.availableVoices).map((item) => item.voice));
   return row
     ? {
-        voice: allowedVoices.has(row.voice) ? row.voice : config.defaultVoice,
+        voice: allowedVoices.has(row.voice) || isFishVoice(row.voice) ? row.voice : config.defaultVoice,
         rate: row.rate,
         pitch: row.pitch,
         volume: row.volume,

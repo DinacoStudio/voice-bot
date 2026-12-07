@@ -10,6 +10,8 @@ services:
     environment:
       NODE_ENV: production
       DISCORD_TOKEN: ${DISCORD_TOKEN:?Set DISCORD_TOKEN in the Komodo stack environment}
+      FISH_API_KEY: ${FISH_API_KEY:-}
+      FISH_TTS_MODEL: ${FISH_TTS_MODEL:-s3-pro-free}
     volumes:
       - voice_bot_data:/app/data
     read_only: true

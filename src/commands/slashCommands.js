@@ -12,6 +12,7 @@ const {
 } = require("discord.js");
 const playerManager = require("../services/player");
 const settings = require("../services/settings");
+const { FISH_VOICE_PREFIX, FISH_VOICE_ID, isFishVoice, getFishAudioKey } = require("../services/fishAudio");
 const { sanitizeTextWithDiagnostics } = require("../utils/sanitize");
 const { logSanitizerDrop } = require("../utils/sanitizerLog");
 const config = require("../../config.json");
@@ -46,8 +47,13 @@ const commands = [
       option
         .setName("select")
         .setDescription("Выберите голос из списка")
-        .setRequired(true)
         .addChoices(...voiceChoices),
+    )
+    .addStringOption((option) =>
+      option
+        .setName("fish_id")
+        .setDescription("ID голоса из каталога Fish Audio")
+        .setMaxLength(64),
     ),
 
   new SlashCommandBuilder()
@@ -248,7 +254,10 @@ function buildUserPanel(userId) {
   const voiceEntry = Object.entries(config.availableVoices).find(
     ([, item]) => item.voice === user.voice,
   );
-  const voiceName = voiceEntry?.[1].name || user.voice;
+  const fishVoice = isFishVoice(user.voice);
+  const voiceName = fishVoice
+    ? `Fish Audio · ${user.voice.slice(FISH_VOICE_PREFIX.length)}`
+    : voiceEntry?.[1].name || user.voice;
   const embed = new EmbedBuilder()
     .setColor(0x9b59b6)
     .setTitle("🎧 Мой TTS-профиль")
@@ -258,7 +267,7 @@ function buildUserPanel(userId) {
       { name: "⏩ Скорость", value: `${user.rate}×`, inline: true },
       {
         name: "🎵 Тон",
-        value: `${user.pitch > 0 ? "+" : ""}${user.pitch}%`,
+        value: fishVoice ? "Недоступен в Fish Audio" : `${user.pitch > 0 ? "+" : ""}${user.pitch}%`,
         inline: true,
       },
       { name: "🔊 Громкость", value: `${user.volume}%`, inline: true },
@@ -464,9 +473,32 @@ async function handleSlashCommand(interaction) {
 
     case "voice": {
       const selectedVoice = options.getString("select");
-      const voiceName =
-        config.availableVoices[selectedVoice]?.voice || config.defaultVoice;
-      settings.updateUser(interaction.user.id, { voice: voiceName });
+      const fishId = options.getString("fish_id");
+      if (selectedVoice && fishId !== null) {
+        return interaction.reply({
+          content: "Укажите только один параметр: `select` или `fish_id`.",
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
+      let voiceName = config.availableVoices[selectedVoice]?.voice;
+      if (fishId !== null) {
+        const id = fishId.trim().toLowerCase();
+        if (!FISH_VOICE_ID.test(id)) {
+          return interaction.reply({
+            content: "ID голоса Fish Audio должен состоять из 32 символов: цифр и букв a–f.",
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        if (!getFishAudioKey()) {
+          return interaction.reply({
+            content: "Fish Audio пока не настроен. Администратору бота нужен `FISH_API_KEY`.",
+            flags: MessageFlags.Ephemeral,
+          });
+        }
+        voiceName = FISH_VOICE_PREFIX + id;
+      }
+      if (voiceName) settings.updateUser(interaction.user.id, { voice: voiceName });
 
       return interaction.reply({
         ...buildUserPanel(interaction.user.id),
@@ -539,8 +571,8 @@ async function handleSlashCommand(interaction) {
             value: "Озвучить произвольный текст в канале",
           },
           {
-            name: "`/voice <выбор>`",
-            value: "Сменить нейросетевой голос (Svetlana, Dmitry, Ava, Google)",
+            name: "`/voice`",
+            value: "Выбрать личный голос из списка (`select`) или по ID Fish Audio (`fish_id`)",
           },
           { name: "`/settings`", value: "Ваши личные голос и скорость речи" },
           { name: "`/admin`", value: "Панель управления для администраторов" },

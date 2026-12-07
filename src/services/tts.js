@@ -5,6 +5,7 @@ const { spawn } = require('child_process');
 const { sanitizeTextWithDiagnostics } = require('../utils/sanitize');
 const { logSanitizerDrop } = require('../utils/sanitizerLog');
 const config = require('../../config.json');
+const { isFishVoice, requestFishAudio } = require('./fishAudio');
 const RHVOICE_TIMEOUT_MS = 30_000;
 const EDGE_TTS_TIMEOUT_MS = 45_000;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
@@ -57,20 +58,20 @@ function readAudioStream(stream, timeoutMs = EDGE_TTS_TIMEOUT_MS) {
       bytes += chunk.length;
       if (bytes > MAX_AUDIO_BYTES) {
         stream.destroy();
-        finish(reject, new Error('Edge TTS audio exceeded the safety limit'));
+        finish(reject, new Error('TTS audio exceeded the safety limit'));
         return;
       }
       chunks.push(Buffer.from(chunk));
     };
     const onEnd = () => {
       const audio = Buffer.concat(chunks);
-      if (!audio.length) finish(reject, new Error('Edge TTS returned empty audio'));
+      if (!audio.length) finish(reject, new Error('TTS returned empty audio'));
       else finish(resolve, audio);
     };
     const onError = (error) => finish(reject, error);
     const timer = setTimeout(() => {
       stream.destroy();
-      finish(reject, new Error('Edge TTS synthesis timed out'));
+      finish(reject, new Error('TTS synthesis timed out'));
     }, timeoutMs);
 
     stream.on('data', onData);
@@ -159,8 +160,7 @@ async function getRHVoiceAudio(text, voiceName, options) {
 }
 
 /**
- * Synthesizes text to audio stream or audio URLs using Microsoft Edge Neural TTS or Google TTS.
- * Completely free, no API keys or payments required.
+ * Synthesizes text to an audio stream or audio URLs using the selected provider.
  *
  * @param {string} text - Cleaned text to synthesize
  * @param {string} voiceName - Voice identifier (e.g. 'ru-RU-SvetlanaNeural', 'ru-RU-DmitryNeural', 'google-ru')
@@ -180,6 +180,17 @@ async function getTTSAudioSources(text, voiceName = config.defaultVoice, options
   const pitchValue = Math.round(Number(options.pitch) || 0);
   const pitch = `${pitchValue >= 0 ? '+' : ''}${pitchValue}%`;
   const volume = Math.round(Number(options.volume) || 100);
+
+  if (isFishVoice(voiceName)) {
+    try {
+      const body = await requestFishAudio(text, voiceName, rate, volume);
+      const audio = await readAudioStream(Readable.fromWeb(body));
+      return [Readable.from(audio)];
+    } catch (error) {
+      console.error(`[Fish Audio TTS Error for voice ${voiceName}]:`, error.message);
+      voiceName = config.defaultVoice;
+    }
+  }
 
   if (voiceName.startsWith('rhvoice:')) {
     try {
