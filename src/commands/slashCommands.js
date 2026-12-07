@@ -57,6 +57,17 @@ const commands = [
     ),
 
   new SlashCommandBuilder()
+    .setName("fishvoice")
+    .setDescription("Выбрать личный голос Fish Audio по ID")
+    .addStringOption((option) =>
+      option
+        .setName("id")
+        .setDescription("Вставьте 32-символьный ID голоса Fish Audio")
+        .setRequired(true)
+        .setMaxLength(64),
+    ),
+
+  new SlashCommandBuilder()
     .setName("settings")
     .setDescription("Настроить ваш голос и скорость речи")
     .addStringOption((option) =>
@@ -471,9 +482,11 @@ async function handleSlashCommand(interaction) {
       }
     }
 
-    case "voice": {
-      const selectedVoice = options.getString("select");
-      const fishId = options.getString("fish_id");
+    case "voice":
+    case "fishvoice": {
+      const dedicatedCommand = commandName === "fishvoice";
+      const selectedVoice = dedicatedCommand ? null : options.getString("select");
+      const fishId = dedicatedCommand ? options.getString("id", true) : options.getString("fish_id");
       if (selectedVoice && fishId !== null) {
         return interaction.reply({
           content: "Укажите только один параметр: `select` или `fish_id`.",
@@ -490,18 +503,15 @@ async function handleSlashCommand(interaction) {
             flags: MessageFlags.Ephemeral,
           });
         }
-        if (!getFishAudioKey()) {
-          return interaction.reply({
-            content: "Fish Audio пока не настроен. Администратору бота нужен `FISH_API_KEY`.",
-            flags: MessageFlags.Ephemeral,
-          });
-        }
         voiceName = FISH_VOICE_PREFIX + id;
       }
       if (voiceName) settings.updateUser(interaction.user.id, { voice: voiceName });
 
       return interaction.reply({
         ...buildUserPanel(interaction.user.id),
+        content: fishId !== null && !getFishAudioKey()
+          ? "ID сохранён. Сейчас звучит стандартный голос. Для Fish Audio администратору бота нужно добавить `FISH_API_KEY`."
+          : undefined,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -572,8 +582,9 @@ async function handleSlashCommand(interaction) {
           },
           {
             name: "`/voice`",
-            value: "Выбрать личный голос из списка (`select`) или по ID Fish Audio (`fish_id`)",
+            value: "Выбрать личный голос из списка",
           },
+          { name: "`/fishvoice id:<ID>`", value: "Выбрать личный голос Fish Audio по ID" },
           { name: "`/settings`", value: "Ваши личные голос и скорость речи" },
           { name: "`/admin`", value: "Панель управления для администраторов" },
           { name: "`/skip`", value: "Пропустить текущую озвучку" },
