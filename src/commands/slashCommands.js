@@ -353,20 +353,32 @@ async function registerSlashCommands(clientId, token, guildIds) {
     console.error("❌ Ошибка при регистрации слеш-команд:", error);
   }
 
-  const fishVoiceCommand = commandData.find(({ name }) => name === "fishvoice");
-  const results = await Promise.allSettled(Array.from(guildIds, (guildId) =>
-    rest.post(Routes.applicationGuildCommands(clientId, guildId), { body: fishVoiceCommand }),
-  ));
-  const confirmed = results.filter(({ status, value }) =>
-    status === "fulfilled" && value.name === "fishvoice" &&
-    value.options?.some(({ name, required }) => name === "id" && required),
-  ).length;
-  console.log(`[Discord] /fishvoice с полем id зарегистрирована на серверах: ${confirmed}/${results.length}`);
-  for (const result of results) {
-    if (result.status === "rejected") {
-      console.error("[Discord] Ошибка регистрации /fishvoice:", result.reason.message);
+  await registerGuildCommands(clientId, rest, guildIds);
+}
+
+async function registerGuildCommands(clientId, rest, guildIds) {
+  // cache.keys() is a single-use iterator. Both commands need the same servers.
+  const ids = Array.from(guildIds);
+  const localCommands = commands.filter(c => ["blacklist", "fishvoice"].includes(c.name));
+  await Promise.all(localCommands.map(async command => {
+    const body = command.toJSON();
+    const results = await Promise.allSettled(ids.map(guildId =>
+      rest.post(Routes.applicationGuildCommands(clientId, guildId), { body }),
+    ));
+    let confirmed = 0;
+    for (const [index, result] of results.entries()) {
+      if (result.status === "rejected") {
+        console.error(`[Discord] Ошибка регистрации /${body.name} на ${ids[index]}:`, result.reason.message);
+        continue;
+      }
+      const saved = result.value;
+      if (saved.name === body.name && body.options.every(option =>
+        saved.options?.some(o => o.name === option.name && o.type === option.type &&
+          (!option.required || o.required))
+      )) confirmed++;
     }
-  }
+    console.log(`[Discord] /${body.name} зарегистрирована на серверах: ${confirmed}/${ids.length}`);
+  }));
 }
 
 /**
@@ -668,5 +680,6 @@ async function handleSlashCommand(interaction, onBlocked) {
 module.exports = {
   commands,
   registerSlashCommands,
+  registerGuildCommands,
   handleSlashCommand,
 };

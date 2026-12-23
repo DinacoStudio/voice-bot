@@ -3,7 +3,7 @@ const { Client, GatewayIntentBits, ActivityType, Events, MessageFlags } = requir
 const sodium = require('libsodium-wrappers');
 const playerManager = require('./services/player');
 const settings = require('./services/settings');
-const { registerSlashCommands, handleSlashCommand } = require('./commands/slashCommands');
+const { registerSlashCommands, registerGuildCommands, handleSlashCommand } = require('./commands/slashCommands');
 const { sanitizeTextWithDiagnostics } = require('./utils/sanitize');
 const { logSanitizerDrop, logSanitizerLoad } = require('./utils/sanitizerLog');
 const config = require('../config.json');
@@ -67,6 +67,11 @@ client.once(Events.ClientReady, async () => {
   }
 
   client.user.setActivity(`/help | Neural TTS Voice Bot`, { type: ActivityType.Listening });
+});
+
+client.on(Events.GuildCreate, guild => {
+  registerGuildCommands(client.user.id, client.rest, [guild.id])
+    .catch(error => console.error('[Guild Commands]', error.message));
 });
 
 // Handle Slash Commands (/)
