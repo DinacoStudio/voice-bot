@@ -110,6 +110,7 @@ class GuildPlayerManager {
       selfMute: false,
     });
 
+    state.lastSpokenMessageId = null;
     state.connection = connection;
     state.currentChannelId = voiceChannel.id;
     connection.subscribe(state.player);
@@ -186,7 +187,7 @@ class GuildPlayerManager {
     return disconnected;
   }
 
-  async enqueue(guildId, text, authorName = null, userOptions = {}) {
+  async enqueue(guildId, text, authorName = null, userOptions = {}, messageId = null) {
     const state = this.guilds.get(guildId);
     if (!state?.connection) return false;
 
@@ -207,6 +208,7 @@ class GuildPlayerManager {
     }
 
     state.queue.push({
+      messageId,
       text: fullText,
       voice: userOptions.voice || state.voice,
       options: { ...userOptions },
@@ -254,6 +256,7 @@ class GuildPlayerManager {
           const resource = createAudioResource(source, { inputType: StreamType.Arbitrary });
           state.isPlaying = true;
           state.player.play(resource);
+          state.lastSpokenMessageId = item.messageId;
           state.playbackTimer = setTimeout(() => {
             console.error(`[Playback Timeout in guild ${guildId}]: skipping stuck audio`);
             this.skip(guildId);

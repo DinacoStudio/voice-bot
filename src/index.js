@@ -36,7 +36,7 @@ async function flushMessages(key) {
 
   const authorName = guildSettings.readAuthorName ? pending.authorName : null;
   const userSettings = settings.getUser(pending.userId);
-  await playerManager.enqueue(pending.guildId, sanitized.text, authorName, userSettings);
+  await playerManager.enqueue(pending.guildId, sanitized.text, authorName, userSettings, pending.lastId);
 }
 
 const client = new Client({
@@ -83,7 +83,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 // Auto TTS Logic for Voice Channel Members
-client.on(Events.MessageCreate, async (message) => {
+client.on(Events.MessageCreate, (message) => handleAutoMessage(message));
+client.on(Events.MessageUpdate, (before, message) => {
+  if (before.partial || message.partial || before.content === message.content) return;
+  return handleAutoMessage(message, before);
+});
+
+async function handleAutoMessage(message, before) {
   // Ignore bots, DMs
   if (message.author.bot || !message.guild) return;
 
@@ -108,6 +114,29 @@ client.on(Events.MessageCreate, async (message) => {
       // Clean the text
       const sanitized = sanitizeTextWithDiagnostics(message.content, guildSettings.maxTextLength);
       const cleanText = sanitized.text;
+      const key = `${message.guild.id}:${message.author.id}`;
+      if (before) {
+        const previous = sanitizeTextWithDiagnostics(before.content, guildSettings.maxTextLength);
+        if (previous.text === cleanText) return;
+        const batch = pendingMessages.get(key);
+        if (batch?.lastId === message.id) {
+          batch.parts.pop();
+          batch.length = batch.parts.join('. ').length;
+          batch.lastId = null;
+          if (!cleanText && !batch.parts.length) {
+            clearTimeout(batch.timer);
+            pendingMessages.delete(key);
+          }
+        } else {
+          if (!cleanText || state.lastSpokenMessageId !== message.id ||
+              state.isPlaying || state.queue.length) return;
+          for (const other of pendingMessages.values()) {
+            if (other.guildId === message.guild.id) return;
+          }
+          return playerManager.enqueue(message.guild.id, `ой блять, ${cleanText}`,
+            null, settings.getUser(message.author.id), message.id);
+        }
+      }
       if (!cleanText) {
         logSanitizerDrop('auto-message', sanitized, message.content);
         return;
@@ -115,7 +144,6 @@ client.on(Events.MessageCreate, async (message) => {
 
       // Merge consecutive messages from the same member. The timer restarts for
       // every new message and fires when the member has stopped sending text.
-      const key = `${message.guild.id}:${message.author.id}`;
       const pending = pendingMessages.get(key) || {
         guildId: message.guild.id,
         userId: message.author.id,
@@ -126,18 +154,19 @@ client.on(Events.MessageCreate, async (message) => {
       const separatorLength = pending.parts.length ? 2 : 0;
       const remaining = Math.max(0, guildSettings.maxTextLength - pending.length - separatorLength);
       if (remaining > 0) {
+        pending.lastId = message.id;
         pending.parts.push(cleanText.slice(0, remaining));
         pending.length += separatorLength + Math.min(cleanText.length, remaining);
       }
       pendingMessages.set(key, pending);
       scheduleMessageFlush(key, guildSettings.mergeDelayMs);
 
-      if (guildSettings.reactionEnabled) {
+      if (!before && guildSettings.reactionEnabled) {
         message.react('🎙️').catch(() => {});
       }
     }
   }
-});
+}
 
 // Discord has no "TypingStop" event. TypingStart is therefore used as a
 // promise that another message is being composed: keep the existing batch
