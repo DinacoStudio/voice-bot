@@ -88,3 +88,22 @@ test("synthesizes ahead in parallel and plays complete phrases in queue order", 
   await nextTurn();
   assert.deepEqual(played, [first, second, fourth]);
 });
+
+test("blocking stops only the selected user's current and queued speech", async t => {
+  const guildId = "blacklist-test";
+  const state = manager.getGuildState(guildId);
+  state.connection = { state: { status: voice.VoiceConnectionStatus.Ready }, destroy() {} };
+  t.after(() => manager.leaveChannel(guildId));
+  const start = requests.length;
+  for (const userId of ["a", "b", "a"]) {
+    await manager.enqueue(guildId, "Пример текста", null, {}, { userId });
+  }
+  requests[start].resolve([Readable.from("audio")]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(state.isPlaying);
+  manager.removeUser(guildId, "a");
+  assert.equal(state.isPlaying, false);
+  assert.deepEqual(state.queue.map(item => item.userId), ["b"]);
+  assert.ok(requests[start + 2].signal.aborted);
+  assert.equal(requests[start + 1].signal.aborted, false);
+});

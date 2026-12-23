@@ -23,6 +23,17 @@ const voiceChoices = Object.entries(config.availableVoices).map(
 // 1. Define Slash Commands data
 const commands = [
   new SlashCommandBuilder()
+    .setName("blacklist")
+    .setDescription("Управление запретами на озвучку на этом сервере")
+    .setDMPermission(false)
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(sub => sub.setName("add").setDescription("Отключить озвучку участника")
+      .addUserOption(opt => opt.setName("user").setDescription("Участник").setRequired(true)))
+    .addSubcommand(sub => sub.setName("remove").setDescription("Снова разрешить озвучку участника")
+      .addUserOption(opt => opt.setName("user").setDescription("Участник").setRequired(true)))
+    .addSubcommand(sub => sub.setName("list").setDescription("Показать чёрный список сервера")
+      .addIntegerOption(opt => opt.setName("page").setDescription("Страница").setMinValue(1).setMaxValue(1000000))),
+  new SlashCommandBuilder()
     .setName("join")
     .setDescription("Подключить бота к вашему текущему голосовому каналу"),
 
@@ -361,7 +372,7 @@ async function registerSlashCommands(clientId, token, guildIds) {
 /**
  * Handle incoming Slash Command Interactions.
  */
-async function handleSlashCommand(interaction) {
+async function handleSlashCommand(interaction, onBlocked) {
   if (interaction.isButton() && interaction.customId.startsWith("tts_admin:")) {
     if (
       !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)
@@ -421,6 +432,36 @@ async function handleSlashCommand(interaction) {
   const { commandName, options, guildId, member } = interaction;
 
   switch (commandName) {
+    case "blacklist": {
+      const reply = content => interaction.reply({
+        content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] },
+      });
+      if (!guildId || !interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+        return reply("Управлять чёрным списком могут только администраторы сервера.");
+      }
+      const action = options.getSubcommand();
+      const { blacklist } = settings;
+      if (action === "list") {
+        const page = options.getInteger("page") ?? 1;
+        const ids = blacklist.page(guildId, page);
+        if (!ids.length) return reply(page === 1 ? "Чёрный список пуст." : "На этой странице нет участников.");
+        const lines = ids.slice(0, 20).map(id => `<@${id}> · \`${id}\``);
+        if (ids.length > 20) lines.push(`Далее: \`/blacklist list page:${page + 1}\``);
+        return reply([`**Чёрный список · стр. ${page}**`, ...lines].join("\n"));
+      }
+      const user = options.getUser("user", true);
+      if (action === "add") {
+        if (!blacklist.add(guildId, user.id)) return reply(`<@${user.id}> уже в чёрном списке.`);
+        onBlocked(guildId, user.id);
+        return reply(`Озвучка <@${user.id}> отключена на этом сервере.`);
+      }
+      if (action === "remove") {
+        return reply(blacklist.remove(guildId, user.id)
+          ? `Озвучка <@${user.id}> снова разрешена на этом сервере.`
+          : `<@${user.id}> нет в чёрном списке.`);
+      }
+      return;
+    }
     case "join": {
       const voiceChannel = member?.voice?.channel;
       if (!voiceChannel) {
@@ -453,6 +494,9 @@ async function handleSlashCommand(interaction) {
     }
 
     case "say": {
+      const blocked = () => settings.blacklist.has(guildId, interaction.user.id);
+      const denied = "Вам отключили озвучку на этом сервере.";
+      if (guildId && blocked()) return interaction.reply({ content: denied, flags: MessageFlags.Ephemeral });
       const state = playerManager.getState(guildId);
       if (!state || !state.connection) {
         return interaction.reply({
@@ -476,6 +520,7 @@ async function handleSlashCommand(interaction) {
       }
 
       await interaction.deferReply();
+      if (blocked()) return interaction.editReply(denied);
       const userSettings = settings.getUser(interaction.user.id);
       const authorName = guildSettings.readAuthorName
         ? member.displayName
@@ -485,6 +530,7 @@ async function handleSlashCommand(interaction) {
         cleanText,
         authorName,
         userSettings,
+        { userId: interaction.user.id },
       );
 
       if (success) {
@@ -603,6 +649,7 @@ async function handleSlashCommand(interaction) {
           { name: "`/fishvoice id:<ID>`", value: "Выбрать личный голос Fish Audio по ID" },
           { name: "`/settings`", value: "Ваши личные голос и скорость речи" },
           { name: "`/admin`", value: "Панель управления для администраторов" },
+          { name: "`/blacklist add | remove | list`", value: "Запретить или разрешить озвучку участника, посмотреть список (администраторы)" },
           { name: "`/skip`", value: "Пропустить текущую озвучку" },
           { name: "`/help`", value: "Показать эту справку" },
         )

@@ -38,6 +38,7 @@ async function handleCommand(message, prefix) {
     case "say":
     case "s":
     case "tts": {
+      if (require("../services/settings").blacklist.has(message.guild.id, message.author.id)) return;
       const state = playerManager.getState(message.guild.id);
       if (!state || !state.connection) {
         return message.reply(
@@ -58,6 +59,7 @@ async function handleCommand(message, prefix) {
         message.guild.id,
         text,
         config.readAuthorName ? message.member.displayName : null,
+        {}, { userId: message.author.id },
       );
       return message.react("🗣️").catch(() => {});
     }

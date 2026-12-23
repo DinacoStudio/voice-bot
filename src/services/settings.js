@@ -156,4 +156,5 @@ function close() {
   db.close();
 }
 
-module.exports = { getUser, updateUser, getGuild, updateGuild, close };
+const blacklist = require('./blacklist')(db);
+module.exports = { getUser, updateUser, getGuild, updateGuild, blacklist, close };

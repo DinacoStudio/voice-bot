@@ -36,7 +36,8 @@ async function flushMessages(key) {
 
   const authorName = guildSettings.readAuthorName ? pending.authorName : null;
   const userSettings = settings.getUser(pending.userId);
-  await playerManager.enqueue(pending.guildId, sanitized.text, authorName, userSettings, pending.lastId);
+  await playerManager.enqueue(pending.guildId, sanitized.text, authorName, userSettings,
+    { messageId: pending.lastId, userId: pending.userId });
 }
 
 const client = new Client({
@@ -71,7 +72,12 @@ client.once(Events.ClientReady, async () => {
 // Handle Slash Commands (/)
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
-    await handleSlashCommand(interaction);
+    await handleSlashCommand(interaction, (guildId, userId) => {
+      const key = `${guildId}:${userId}`;
+      clearTimeout(pendingMessages.get(key)?.timer);
+      pendingMessages.delete(key);
+      playerManager.removeUser(guildId, userId);
+    });
   } catch (error) {
     console.error('[Interaction Error]:', error);
     if (interaction.deferred || interaction.replied) {
@@ -104,6 +110,7 @@ async function handleAutoMessage(message, before) {
 
     // Check if message sender is in the SAME voice channel as the bot
     if (memberVoice && memberVoice.channelId === state.currentChannelId) {
+      if (settings.blacklist.has(message.guild.id, message.author.id)) return;
 
       // If config.readOnlyMuted is enabled, only read if user's mic is muted
       if (guildSettings.readOnlyMuted) {
@@ -134,7 +141,7 @@ async function handleAutoMessage(message, before) {
             if (other.guildId === message.guild.id) return;
           }
           return playerManager.enqueue(message.guild.id, `ой блять, ${cleanText}`,
-            null, settings.getUser(message.author.id), message.id);
+            null, settings.getUser(message.author.id), { messageId: message.id, userId: message.author.id });
         }
       }
       if (!cleanText) {

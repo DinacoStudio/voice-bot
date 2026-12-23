@@ -187,7 +187,7 @@ class GuildPlayerManager {
     return disconnected;
   }
 
-  async enqueue(guildId, text, authorName = null, userOptions = {}, messageId = null) {
+  async enqueue(guildId, text, authorName = null, userOptions = {}, { messageId = null, userId } = {}) {
     const state = this.guilds.get(guildId);
     if (!state?.connection) return false;
 
@@ -209,6 +209,7 @@ class GuildPlayerManager {
 
     state.queue.push({
       messageId,
+      userId,
       text: fullText,
       voice: userOptions.voice || state.voice,
       options: { ...userOptions },
@@ -276,6 +277,15 @@ class GuildPlayerManager {
       if (state.synthesizing >= SYNTHESIS_LOOKAHEAD) break;
       if (!item.controller) void this.synthesize(guildId, state, item);
     }
+  }
+
+  removeUser(guildId, userId) {
+    const state = this.guilds.get(guildId);
+    if (!state) return;
+    for (let i = state.queue.length - 1; i > 0; i--) {
+      if (state.queue[i].userId === userId) this.discardItem(state.queue.splice(i, 1)[0]);
+    }
+    if (state.queue[0]?.userId === userId) this.skip(guildId);
   }
 
   skip(guildId) {
