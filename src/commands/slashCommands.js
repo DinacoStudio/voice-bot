@@ -455,20 +455,25 @@ async function handleSlashCommand(interaction, onBlocked) {
       const { blacklist } = settings;
       if (action === "list") {
         const page = options.getInteger("page") ?? 1;
-        const ids = blacklist.page(guildId, page);
-        if (!ids.length) return reply(page === 1 ? "Чёрный список пуст." : "На этой странице нет участников.");
-        const lines = ids.slice(0, 20).map(id => `<@${id}> · \`${id}\``);
-        if (ids.length > 20) lines.push(`Далее: \`/blacklist list page:${page + 1}\``);
+        const entries = blacklist.page(guildId, page);
+        if (!entries.length) return reply(page === 1 ? "Чёрный список пуст." : "На этой странице нет участников.");
+        const lines = entries.slice(0, 20).map(({ user_id: id, locked_by }) =>
+          `${locked_by ? "🔒 " : ""}<@${id}> · \`${id}\``);
+        if (entries.length > 20) lines.push(`Далее: \`/blacklist list page:${page + 1}\``);
         return reply([`**Чёрный список · стр. ${page}**`, ...lines].join("\n"));
       }
       const user = options.getUser("user", true);
       if (action === "add") {
-        if (!blacklist.add(guildId, user.id)) return reply(`<@${user.id}> уже в чёрном списке.`);
+        const result = blacklist.add(guildId, user.id, interaction.user.id);
+        if (result === "exists") return reply(`<@${user.id}> уже в чёрном списке.`);
         onBlocked(guildId, user.id);
+        if (result === "locked") return reply(`🔒 Озвучка <@${user.id}> отключена на этом сервере. Снять запрет можете только вы.`);
         return reply(`Озвучка <@${user.id}> отключена на этом сервере.`);
       }
       if (action === "remove") {
-        return reply(blacklist.remove(guildId, user.id)
+        const result = blacklist.remove(guildId, user.id, interaction.user.id);
+        if (result === "locked") return reply("🔒 Снять запрет может только тот, кто его закрепил.");
+        return reply(result === "removed"
           ? `Озвучка <@${user.id}> снова разрешена на этом сервере.`
           : `<@${user.id}> нет в чёрном списке.`);
       }

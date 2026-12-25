@@ -40,8 +40,8 @@ test('blacklist permissions, server isolation, /say and removal', async t => {
   const command = commands.find(c => c.name === 'blacklist').toJSON();
   assert.deepEqual(command.options.map(o => o.name), ['add', 'remove', 'list']);
   const removed = [];
-  const invoke = (action, admin = true) => handleSlashCommand({
-    guildId: 'a', user: { id: '123' }, memberPermissions: { has: () => admin },
+  const invoke = (action, admin = true, actor = '123') => handleSlashCommand({
+    guildId: 'a', user: { id: actor }, memberPermissions: { has: () => admin },
     isButton: () => false, isStringSelectMenu: () => false, isChatInputCommand: () => true,
     commandName: action === 'say' ? 'say' : 'blacklist',
     options: { getSubcommand: () => action, getUser: () => ({ id: '123' }), getInteger: () => null },
@@ -61,4 +61,27 @@ test('blacklist permissions, server isolation, /say and removal', async t => {
   assert.match(await invoke('say'), /отключили/);
   await invoke('remove');
   assert.equal(blacklist.has('a', '123'), false);
+
+  const owner = '969921410338291742';
+  assert.match(await invoke('add', true, owner), /🔒/);
+  await invoke('add');
+  assert.match(await invoke('remove'), /🔒/);
+  assert.match(await invoke('list'), /🔒 <@123>/);
+  assert.equal(blacklist.has('a', '123'), true);
+  await invoke('remove', true, owner);
+  assert.equal(blacklist.has('a', '123'), false);
+});
+
+test('legacy entries stay unlocked until claimed on a specific server', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE tts_blacklist (guild_id TEXT, user_id TEXT, PRIMARY KEY (guild_id, user_id));
+    INSERT INTO tts_blacklist VALUES ('a','123'), ('b','123')`);
+  const owner = '969921410338291742';
+  const list = createBlacklist(db);
+  assert.equal(list.add('a', '123', owner), 'locked');
+  assert.equal(list.remove('b', '123', '456'), 'removed');
+  const reopened = createBlacklist(db);
+  assert.equal(reopened.remove('a', '123', '456'), 'locked');
+  assert.equal(reopened.remove('a', '123', owner), 'removed');
 });
