@@ -5,7 +5,7 @@ const { spawn } = require('child_process');
 const { sanitizeTextWithDiagnostics } = require('../utils/sanitize');
 const { logSanitizerDrop } = require('../utils/sanitizerLog');
 const config = require('../../config.json');
-const { isFishVoice, requestFishAudio } = require('./fishAudio');
+const { FISH_TIMEOUT_MS, isFishVoice, requestFishAudio } = require('./fishAudio');
 const RHVOICE_TIMEOUT_MS = 30_000;
 const EDGE_TTS_TIMEOUT_MS = 45_000;
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
@@ -229,7 +229,7 @@ async function getTTSAudioSources(text, voiceName = config.defaultVoice, options
   if (isFishVoice(voiceName)) {
     try {
       const body = await requestFishAudio(text, voiceName, rate, volume, signal);
-      const audio = await readAudioStream(Readable.fromWeb(body));
+      const audio = await readAudioStream(Readable.fromWeb(body), FISH_TIMEOUT_MS);
       return [Readable.from(audio)];
     } catch (error) {
       signal?.throwIfAborted();
