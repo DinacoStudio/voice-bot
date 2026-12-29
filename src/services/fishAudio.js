@@ -1,4 +1,5 @@
 const FISH_VOICE_PREFIX = 'fish:';
+const FISH_TIMEOUT_MS = 90_000;
 const FISH_VOICE_ID = /^[a-f0-9]{32}$/i;
 
 function isFishVoice(voice) {
@@ -13,7 +14,7 @@ async function requestFishAudio(text, voice, rate, volume, signal) {
   const key = getFishAudioKey();
   if (!key) throw new Error('FISH_API_KEY is missing');
 
-  const timeout = AbortSignal.timeout(30_000);
+  const timeout = AbortSignal.timeout(FISH_TIMEOUT_MS);
   const response = await fetch('https://api.fish.audio/v1/tts', {
     method: 'POST',
     headers: {
@@ -40,4 +41,4 @@ async function requestFishAudio(text, voice, rate, volume, signal) {
   return response.body;
 }
 
-module.exports = { FISH_VOICE_PREFIX, FISH_VOICE_ID, isFishVoice, getFishAudioKey, requestFishAudio };
+module.exports = { FISH_VOICE_PREFIX, FISH_VOICE_ID, FISH_TIMEOUT_MS, isFishVoice, getFishAudioKey, requestFishAudio };
