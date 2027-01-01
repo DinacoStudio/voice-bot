@@ -23,10 +23,15 @@ player.stop = () => {
   return true;
 };
 
+let joinVoiceChannelImpl = voice.joinVoiceChannel;
+let entersStateImpl = voice.entersState;
+
 require.cache[voicePath].exports = {
   ...voice,
   createAudioPlayer: () => player,
   createAudioResource: (source) => source,
+  joinVoiceChannel: (...args) => joinVoiceChannelImpl(...args),
+  entersState: (...args) => entersStateImpl(...args),
 };
 require.cache[ttsPath].exports = {
   getTTSAudioSources(text, selectedVoice, { signal }) {
@@ -106,4 +111,45 @@ test("blocking stops only the selected user's current and queued speech", async 
   assert.deepEqual(state.queue.map(item => item.userId), ["b"]);
   assert.ok(requests[start + 2].signal.aborted);
   assert.equal(requests[start + 1].signal.aborted, false);
+});
+
+test("joinChannel reports the pre-destroy status and disconnect details when connection fails", async () => {
+  const guildId = "join-failure-test";
+  let destroyed = false;
+
+  const fakeConnection = new EventEmitter();
+  fakeConnection.state = { status: voice.VoiceConnectionStatus.Signalling };
+  fakeConnection.subscribe = () => {};
+  fakeConnection.destroy = () => {
+    destroyed = true;
+    fakeConnection.state = { status: voice.VoiceConnectionStatus.Destroyed };
+    fakeConnection.emit(voice.VoiceConnectionStatus.Destroyed);
+  };
+
+  joinVoiceChannelImpl = () => fakeConnection;
+  entersStateImpl = async () => {
+    fakeConnection.state = {
+      status: voice.VoiceConnectionStatus.Disconnected,
+      closeCode: 4017,
+      reason: 0,
+    };
+    fakeConnection.emit("stateChange", {}, fakeConnection.state);
+    throw new Error("The operation was aborted");
+  };
+
+  try {
+    await assert.rejects(
+      () => manager.joinChannel({
+        id: "voice-1",
+        guild: { id: guildId, voiceAdapterCreator: () => ({}) },
+      }),
+      /status: disconnected, closeCode: 4017, disconnectReason: 0/,
+    );
+    assert.equal(destroyed, true);
+    assert.equal(manager.getState(guildId).connection, null);
+  } finally {
+    joinVoiceChannelImpl = voice.joinVoiceChannel;
+    entersStateImpl = voice.entersState;
+    manager.leaveChannel(guildId);
+  }
 });

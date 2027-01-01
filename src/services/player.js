@@ -126,6 +126,20 @@ class GuildPlayerManager {
       console.error(`[Voice Connection Error in guild ${guildId}]:`, error);
     });
 
+    let lastStatus = connection.state.status;
+    let lastCloseCode = null;
+    let lastDisconnectReason = null;
+
+    connection.on('stateChange', (_oldState, newState) => {
+      if (newState.status !== VoiceConnectionStatus.Destroyed) {
+        lastStatus = newState.status;
+      }
+      if (newState.status === VoiceConnectionStatus.Disconnected) {
+        lastDisconnectReason = newState.reason ?? null;
+        lastCloseCode = newState.closeCode ?? null;
+      }
+    });
+
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
       try {
         await Promise.race([
@@ -133,7 +147,7 @@ class GuildPlayerManager {
           entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
         ]);
       } catch (error) {
-        if (state.connection === connection) {
+        if (state.connection === connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
           try { connection.destroy(); } catch (e) {}
         }
       }
@@ -144,9 +158,25 @@ class GuildPlayerManager {
       await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
       return connection;
     } catch (error) {
-      try { connection.destroy(); } catch (e) {}
+      const currentStatus = connection.state.status;
+      const reportedStatus =
+        currentStatus === VoiceConnectionStatus.Destroyed && lastStatus !== VoiceConnectionStatus.Destroyed
+          ? lastStatus
+          : currentStatus;
+      const details = [
+        `status: ${reportedStatus}`,
+        lastCloseCode != null ? `closeCode: ${lastCloseCode}` : null,
+        lastDisconnectReason != null ? `disconnectReason: ${lastDisconnectReason}` : null,
+      ].filter(Boolean).join(', ');
+      console.error(
+        `[Voice Join Failed in guild ${guildId}] channel=${voiceChannel.id} (${details}):`,
+        error?.message || error
+      );
+      if (currentStatus !== VoiceConnectionStatus.Destroyed) {
+        try { connection.destroy(); } catch (e) {}
+      }
       throw new Error(
-        `Не удалось подключиться к голосовому каналу (status: ${connection.state.status}).`
+        `Не удалось подключиться к голосовому каналу (${details}).`
       );
     }
   }
